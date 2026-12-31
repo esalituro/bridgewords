@@ -1,0 +1,6 @@
+services:
+  bridgewords:
+    build: .
+    image: bridgewords:tester
+    ports:
+      - "8080:80"
