@@ -39,13 +39,13 @@ function render() {
 
   app.innerHTML = `
     <h1>BridgeWords</h1>
-    <p class="lede">Fill the growing bridge, slide words through gaps, and stay under ${COLLAPSE_AT} empty slots. ${mode === "seams" ? "Each round opens a gap only where a word touches another word or an end." : "Each round adds one empty slot at each end."}</p>
+    <p class="lede">Fill the growing bridge, slide words through gaps, and stay under ${COLLAPSE_AT} empty slots. ${mode === "seams" ? "Each round adds one empty slot at each end and opens a gap where two words are touching." : "Each round adds one empty slot at each end."}</p>
     <div class="toolbar">
       <label>Mode
         <select id="mode">
           <option value="easy" ${mode === "easy" ? "selected" : ""}>Easy · 2 letters</option>
           <option value="hard" ${mode === "hard" ? "selected" : ""}>Harder · 3 letters</option>
-          <option value="seams" ${mode === "seams" ? "selected" : ""}>Seams · gaps between words</option>
+          <option value="seams" ${mode === "seams" ? "selected" : ""}>Seams · 3 letters</option>
         </select>
       </label>
       <button class="action" id="new-game">New game</button>

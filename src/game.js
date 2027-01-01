@@ -17,7 +17,7 @@ const BAG_COUNTS = {
 };
 
 export function minLengthFor(mode) {
-  return mode === "hard" ? 3 : 2;
+  return mode === "easy" ? 2 : 3;
 }
 
 export function growsWithWordGaps(mode) {
@@ -25,18 +25,16 @@ export function growsWithWordGaps(mode) {
 }
 
 export function growBoard(board, mode) {
-  if (!growsWithWordGaps(mode)) return [null, ...board, null];
-
   const grown = [...board];
-  const runs = wordRuns(board, minLengthFor(mode));
-  for (let i = runs.length - 1; i > 0; i -= 1) {
-    if (runs[i].start === runs[i - 1].end + 1) {
-      grown.splice(runs[i].start, 0, null);
+  if (growsWithWordGaps(mode)) {
+    const runs = wordRuns(board, minLengthFor(mode));
+    for (let i = runs.length - 1; i > 0; i -= 1) {
+      if (runs[i].start === runs[i - 1].end + 1) {
+        grown.splice(runs[i].start, 0, null);
+      }
     }
   }
-  if (grown[0]) grown.unshift(null);
-  if (grown[grown.length - 1]) grown.push(null);
-  return grown;
+  return [null, ...grown, null];
 }
 
 export function createBag(rng = Math.random) {

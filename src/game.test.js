@@ -63,7 +63,7 @@ describe("BridgeWords engine", () => {
     expect(easy.rack).toHaveLength(7);
     expect(easy.minLen).toBe(2);
     expect(hard.minLen).toBe(3);
-    expect(seams.minLen).toBe(2);
+    expect(seams.minLen).toBe(3);
   });
 
   it("scores a legal end-of-round bridge and grows from the edges", () => {
@@ -95,10 +95,10 @@ describe("BridgeWords engine", () => {
     expect(growBoard([
       null,
       ...board,
-    ], "seams").map((slot) => slot?.letter || "_").join("")).toBe("_IF_ROAD_");
+    ], "seams").map((slot) => slot?.letter || "_").join("")).toBe("__IF_ROAD_");
   });
 
-  it("does not widen seams gaps that are already open", () => {
+  it("does not widen seams gaps that are already open, and still grows the ends", () => {
     const board = [
       null,
       { letter: "I", locked: true, id: 1, group: 1 },
@@ -110,17 +110,46 @@ describe("BridgeWords engine", () => {
       { letter: "D", locked: true, id: 6, group: 2 },
       null,
     ];
-    expect(growBoard(board, "seams").map((slot) => slot?.letter || "_").join("")).toBe("_IF_ROAD_");
+    expect(growBoard(board, "seams").map((slot) => slot?.letter || "_").join("")).toBe("__IF_ROAD__");
+  });
+
+  it("grows a seams round from the ends even when those ends are already open", () => {
+    const game = createGame({ mode: "seams", rng: seededRng(15) });
+    game.board = [
+      null,
+      { letter: "C", locked: true, id: 1, group: 1 },
+      { letter: "A", locked: true, id: 2, group: 1 },
+      { letter: "T", locked: true, id: 3, group: 1 },
+      null,
+      { letter: "D", locked: true, id: 4, group: 2 },
+      { letter: "O", locked: true, id: 5, group: 2 },
+      { letter: "G", locked: true, id: 6, group: 2 },
+      null,
+    ];
+    const result = endRound(game, words);
+    expect(result.ok).toBe(true);
+    expect(result.state.board.map((slot) => slot?.letter || "_").join("")).toBe("__CAT_DOG__");
+    expect(result.state.message).toMatch(/grew by 2/);
+  });
+
+  it("rejects a 2-letter word in seams mode", () => {
+    const game = createGame({ mode: "seams", rng: seededRng(16) });
+    game.board = [
+      { letter: "A", locked: false, id: 1, group: null },
+      { letter: "T", locked: false, id: 2, group: null },
+      null,
+    ];
+    expect(validateBoard(game, words)).toMatch(/shorter than 3/);
   });
 
   it("collapses seams mode when too many small words open more gaps than a rack can fill", () => {
     const game = createGame({ mode: "seams", rng: seededRng(14) });
-    const letters = "ATISISATATAT";
+    const letters = "CATDOGBEDSUN";
     game.board = [...letters].map((letter, index) => ({
       letter,
       locked: true,
       id: index + 1,
-      group: Math.floor(index / 2) + 1,
+      group: Math.floor(index / 3) + 1,
     }));
     const grown = endRound(game, words);
     expect(grown.ok).toBe(true);
