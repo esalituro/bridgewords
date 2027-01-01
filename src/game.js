@@ -20,6 +20,25 @@ export function minLengthFor(mode) {
   return mode === "hard" ? 3 : 2;
 }
 
+export function growsWithWordGaps(mode) {
+  return mode === "seams";
+}
+
+export function growBoard(board, mode) {
+  if (!growsWithWordGaps(mode)) return [null, ...board, null];
+
+  const grown = [...board];
+  const runs = wordRuns(board, minLengthFor(mode));
+  for (let i = runs.length - 1; i > 0; i -= 1) {
+    if (runs[i].start === runs[i - 1].end + 1) {
+      grown.splice(runs[i].start, 0, null);
+    }
+  }
+  if (grown[0]) grown.unshift(null);
+  if (grown[grown.length - 1]) grown.push(null);
+  return grown;
+}
+
 export function createBag(rng = Math.random) {
   const bag = [];
   for (const [letter, count] of Object.entries(BAG_COUNTS)) {
@@ -34,6 +53,12 @@ export function createBag(rng = Math.random) {
 
 export function emptyCount(board) {
   return board.filter((slot) => slot == null).length;
+}
+
+export function placedThisRound(board) {
+  return board
+    .map((slot, slotIndex) => (slot?.fresh ? { ...slot, slotIndex } : null))
+    .filter(Boolean);
 }
 
 export function letterRuns(board) {
@@ -60,7 +85,7 @@ function runKey(slot) {
   return "loose";
 }
 
-export function wordRuns(board) {
+export function wordRuns(board, minLen = 1) {
   const runs = [];
   let current = null;
   board.forEach((slot, index) => {
@@ -79,19 +104,31 @@ export function wordRuns(board) {
     }
   });
   if (current) runs.push(current);
-  return runs;
+  return runs.flatMap((run) => {
+    if (run.key !== "loose" || run.text.length >= minLen) return [run];
+    return board.slice(run.start, run.end + 1).map((slot, offset) => ({
+      start: run.start + offset,
+      end: run.start + offset,
+      text: slot.letter,
+      key: "loose",
+    }));
+  });
 }
 
-function unweldSpan(board, slotIndex) {
-  const runs = wordRuns(board);
-  const selected = runs.find((run) => slotIndex >= run.start && slotIndex <= run.end);
-  if (!selected) return null;
-  let start = selected.start;
-  let end = selected.end;
-  const left = runs.find((run) => run.end === start - 1);
-  const right = runs.find((run) => run.start === end + 1);
-  if (left?.key === "loose") start = left.start;
-  if (right?.key === "loose") end = right.end;
+function unweldSpan(board, slotIndex, minLen = 1) {
+  const runs = wordRuns(board, minLen);
+  const selectedIndex = runs.findIndex((run) => slotIndex >= run.start && slotIndex <= run.end);
+  if (selectedIndex < 0) return null;
+  let startIndex = selectedIndex;
+  let endIndex = selectedIndex;
+  while (startIndex > 0 && runs[startIndex - 1].key === "loose" && runs[startIndex - 1].end === runs[startIndex].start - 1) {
+    startIndex -= 1;
+  }
+  while (endIndex < runs.length - 1 && runs[endIndex + 1].key === "loose" && runs[endIndex + 1].start === runs[endIndex].end + 1) {
+    endIndex += 1;
+  }
+  const start = runs[startIndex].start;
+  const end = runs[endIndex].end;
   return {
     start,
     end,
@@ -125,8 +162,8 @@ export function wordScore(text) {
   return face + letters.length;
 }
 
-export function scoreBoard(board) {
-  return wordRuns(board).reduce((sum, run) => sum + wordScore(run.text), 0);
+export function scoreBoard(board, minLen = 1) {
+  return wordRuns(board, minLen).reduce((sum, run) => sum + wordScore(run.text), 0);
 }
 
 function cloneState(state) {
@@ -136,6 +173,7 @@ function cloneState(state) {
     rack: [...state.rack],
     bag: [...state.bag],
     selected: state.selected ? { ...state.selected } : null,
+    pendingPeel: state.pendingPeel ? { ...state.pendingPeel } : null,
   };
 }
 
@@ -158,12 +196,30 @@ function groupAt(board, slotIndex) {
   return lockedGroups(board).find((group) => slotIndex >= group.start && slotIndex <= group.end);
 }
 
+export function pendingPeelSlot(state) {
+  if (!state.pendingPeel) return -1;
+  return state.board.findIndex((slot) => slot?.id === state.pendingPeel.id);
+}
+
+function peelPrompt(state) {
+  return `Weld ${state.pendingPeel.letter} onto a touching letter or word.`;
+}
+
+function blockIfPeeling(state) {
+  if (!state.pendingPeel) return null;
+  return fail(state, peelPrompt(state));
+}
+
+function isLegalWord(text, minLen, words) {
+  return text.length >= minLen && isWord(words, text);
+}
+
 function lockRuns(state) {
-  for (const run of wordRuns(state.board)) {
+  for (const run of wordRuns(state.board, state.minLen)) {
     const group = state.nextGroup;
     state.nextGroup += 1;
     for (let i = run.start; i <= run.end; i += 1) {
-      state.board[i] = { ...state.board[i], locked: true, group };
+      state.board[i] = { ...state.board[i], locked: true, fresh: false, group };
     }
   }
 }
@@ -183,13 +239,14 @@ export function createGame({ mode = "easy", rng = Math.random } = {}) {
     nextId: 1,
     nextGroup: 1,
     selected: null,
+    pendingPeel: null,
   };
   drawIntoRack(state);
   return state;
 }
 
 export function validateBoard(state, words) {
-  const runs = wordRuns(state.board);
+  const runs = wordRuns(state.board, state.minLen);
   if (runs.length === 0) return "Place at least one word.";
   for (const run of runs) {
     if (run.text.length < state.minLen) {
@@ -212,7 +269,7 @@ export function placeFromRack(state, rackIndex, slotIndex) {
   if (state.board[slotIndex]) return fail(state, "That slot is filled.");
   const next = cloneState(state);
   const letter = next.rack.splice(rackIndex, 1)[0];
-  next.board[slotIndex] = { letter, locked: false, id: next.nextId, group: null };
+  next.board[slotIndex] = { letter, locked: false, fresh: true, id: next.nextId, group: null };
   next.nextId += 1;
   next.selected = null;
   return succeed(next);
@@ -220,6 +277,8 @@ export function placeFromRack(state, rackIndex, slotIndex) {
 
 export function moveLoose(state, fromSlot, toSlot) {
   if (state.status !== "playing") return fail(state, "The game is over.");
+  const peeling = blockIfPeeling(state);
+  if (peeling) return peeling;
   const tile = state.board[fromSlot];
   if (!tile) return fail(state, "That slot is empty.");
   if (tile.locked) return fail(state, "Locked letters slide with their word.");
@@ -234,6 +293,8 @@ export function moveLoose(state, fromSlot, toSlot) {
 
 export function returnToRack(state, slotIndex) {
   if (state.status !== "playing") return fail(state, "The game is over.");
+  const peeling = blockIfPeeling(state);
+  if (peeling) return peeling;
   const tile = state.board[slotIndex];
   if (!tile) return fail(state, "That slot is empty.");
   if (tile.locked) return fail(state, "Locked letters stay on the bridge.");
@@ -247,6 +308,12 @@ export function returnToRack(state, slotIndex) {
 export function slideWord(state, slotIndex, direction) {
   if (state.status !== "playing") return fail(state, "The game is over.");
   const group = groupAt(state.board, slotIndex);
+  if (state.pendingPeel) {
+    const peelGroup = groupAt(state.board, pendingPeelSlot(state));
+    if (!peelGroup || !group || group.group !== peelGroup.group) {
+      return fail(state, peelPrompt(state));
+    }
+  }
   if (!group) return fail(state, "Select a locked word to slide.");
   const nextIndex = direction < 0 ? group.start - 1 : group.end + 1;
   if (nextIndex < 0 || nextIndex >= state.board.length || state.board[nextIndex]) {
@@ -264,41 +331,126 @@ export function slideWord(state, slotIndex, direction) {
   return succeed(next);
 }
 
-export function weldAt(state, slotIndex, words) {
+export function slideWordTo(state, slotIndex, targetIndex) {
   if (state.status !== "playing") return fail(state, "The game is over.");
-  const runs = wordRuns(state.board);
-  const left = runs.find((run) => slotIndex >= run.start && slotIndex <= run.end);
-  if (!left) return fail(state, "Select letters to weld.");
-  const right = runs.find((run) => run.start === left.end + 1)
-    || runs.find((run) => run.end === left.start - 1);
-  if (!right) return fail(state, "Weld needs touching letters or words.");
-  const start = Math.min(left.start, right.start);
-  const end = Math.max(left.end, right.end);
+  const group = groupAt(state.board, slotIndex);
+  if (state.pendingPeel) {
+    const peelGroup = groupAt(state.board, pendingPeelSlot(state));
+    if (!peelGroup || !group || group.group !== peelGroup.group) {
+      return fail(state, peelPrompt(state));
+    }
+  }
+  if (!group) return fail(state, "Select a locked word to slide.");
+  if (targetIndex < 0 || targetIndex >= state.board.length) return fail(state, "That slot is off the bridge.");
+  if (targetIndex >= group.start && targetIndex <= group.end) return succeed(cloneState(state));
+  if (state.board[targetIndex]) return fail(state, "That slot is filled.");
+
+  const direction = targetIndex < group.start ? -1 : 1;
+  const steps = direction < 0 ? group.start - targetIndex : targetIndex - group.end;
+  if (state.pendingPeel && steps !== 1) {
+    return fail(state, "A peeled letter can slide only into an adjacent gap.");
+  }
+  for (let step = 1; step <= steps; step += 1) {
+    const check = direction < 0 ? group.start - step : group.end + step;
+    if (state.board[check]) return fail(state, "That word cannot slide further.");
+  }
+
+  let next = state;
+  let current = slotIndex;
+  for (let step = 0; step < steps; step += 1) {
+    const slid = slideWord(next, current, direction);
+    if (!slid.ok) return slid;
+    next = slid.state;
+    current += direction;
+  }
+  return succeed(next);
+}
+
+function weldRange(state, start, end, words) {
   const text = state.board
     .slice(start, end + 1)
     .map((slot) => slot.letter)
     .join("");
-  if (text.length < state.minLen || !isWord(words, text)) {
-    return fail(state, `"${text}" cannot be welded.`);
-  }
+  if (text.length < state.minLen || !isWord(words, text)) return null;
   const next = cloneState(state);
   const group = next.nextGroup;
   next.nextGroup += 1;
   for (let i = start; i <= end; i += 1) {
     next.board[i] = { ...next.board[i], locked: true, group };
   }
+  next.pendingPeel = null;
   return succeed(next, `Welded ${text}.`);
+}
+
+function rangeHasPeel(state, start, end) {
+  const peelIndex = pendingPeelSlot(state);
+  return peelIndex < 0 || (peelIndex >= start && peelIndex <= end);
+}
+
+export function weldAt(state, slotIndex, words) {
+  if (state.status !== "playing") return fail(state, "The game is over.");
+  const runs = wordRuns(state.board, state.minLen);
+  const selected = runs.find((run) => slotIndex >= run.start && slotIndex <= run.end);
+  if (!selected) return fail(state, "Select letters to weld.");
+  const right = runs.find((run) => run.start === selected.end + 1);
+  const left = runs.find((run) => run.end === selected.start - 1);
+  const neighbors = [right, left].filter(Boolean);
+  if (neighbors.length === 0) return fail(state, "Weld needs touching letters or words.");
+
+  let pairStart = selected.start;
+  let pairEnd = selected.end;
+  for (const neighbor of neighbors) {
+    pairStart = Math.min(selected.start, neighbor.start);
+    pairEnd = Math.max(selected.end, neighbor.end);
+    const pair = rangeHasPeel(state, pairStart, pairEnd)
+      ? weldRange(state, pairStart, pairEnd, words)
+      : null;
+    if (pair) return pair;
+  }
+
+  const selectedIndex = runs.findIndex((run) => run === selected);
+  let best = null;
+  for (let i = selectedIndex; i >= 0; i -= 1) {
+    if (i < selectedIndex && runs[i].end + 1 !== runs[i + 1].start) break;
+    for (let j = selectedIndex; j < runs.length; j += 1) {
+      if (j > selectedIndex && runs[j - 1].end + 1 !== runs[j].start) break;
+      if (i === j) continue;
+      const start = runs[i].start;
+      const end = runs[j].end;
+      if (!rangeHasPeel(state, start, end)) continue;
+      const text = state.board.slice(start, end + 1).map((slot) => slot.letter).join("");
+      if (text.length < state.minLen || !isWord(words, text)) continue;
+      if (!best || end - start < best.end - best.start) best = { start, end };
+    }
+  }
+  if (best) return weldRange(state, best.start, best.end, words);
+
+  if (state.pendingPeel) return fail(state, peelPrompt(state));
+
+  const pairText = state.board.slice(pairStart, pairEnd + 1).map((slot) => slot.letter).join("");
+  return fail(state, `"${pairText}" cannot be welded.`);
 }
 
 export function unweldAt(state, slotIndex, words) {
   if (state.status !== "playing") return fail(state, "The game is over.");
-  const span = unweldSpan(state.board, slotIndex);
+  const peeling = blockIfPeeling(state);
+  if (peeling) return peeling;
+  const span = unweldSpan(state.board, slotIndex, state.minLen);
   if (!span) return fail(state, "Select a letter inside a word to unweld.");
   if (slotIndex <= span.start || slotIndex > span.end) {
     return fail(state, "Choose a split inside the selected letters.");
   }
   const left = state.board.slice(span.start, slotIndex).map((slot) => slot.letter).join("");
   const right = state.board.slice(slotIndex, span.end + 1).map((slot) => slot.letter).join("");
+  const twoWords = isLegalWord(left, state.minLen, words) && isLegalWord(right, state.minLen, words);
+  const peelRight = right.length === 1 && isLegalWord(left, state.minLen, words);
+  const peelLeft = left.length === 1 && isLegalWord(right, state.minLen, words);
+  if (!twoWords && !peelRight && !peelLeft) {
+    if (left.length < state.minLen || right.length < state.minLen) {
+      return fail(state, `"${left}" + "${right}" is too short to unweld.`);
+    }
+    return fail(state, `"${left}" + "${right}" is not a legal unweld.`);
+  }
   const next = cloneState(state);
   const used = next.board.reduce((max, slot) => Math.max(max, slot?.group || 0), next.nextGroup - 1);
   const leftGroup = used + 1;
@@ -310,11 +462,74 @@ export function unweldAt(state, slotIndex, words) {
   for (let i = slotIndex; i <= span.end; i += 1) {
     next.board[i] = { ...next.board[i], locked: true, group: rightGroup };
   }
-  return succeed(next, `Unwelded ${left} and ${right}.`);
+  if (twoWords) return succeed(next, `Unwelded ${left} and ${right}.`);
+
+  const peelIndex = peelRight ? slotIndex : span.start;
+  next.pendingPeel = { id: next.board[peelIndex].id, letter: next.board[peelIndex].letter };
+  next.selected = { type: "slot", slotIndex: peelIndex };
+  return succeed(next, `Peeled ${next.pendingPeel.letter}. Weld it onto a touching letter or word.`);
+}
+
+function gapLeft(board, index) {
+  for (let i = index - 1; i >= 0; i -= 1) if (!board[i]) return i;
+  return -1;
+}
+
+function gapRight(board, index) {
+  for (let i = index + 1; i < board.length; i += 1) if (!board[i]) return i;
+  return -1;
+}
+
+function sameRun(board, leftIndex, rightIndex) {
+  if (leftIndex < 0 || rightIndex >= board.length) return false;
+  const left = board[leftIndex];
+  const right = board[rightIndex];
+  return Boolean(left && right && runKey(left) === runKey(right));
+}
+
+function splitsWord(board, index) {
+  return index > 0 && index < board.length && Boolean(board[index]) && sameRun(board, index - 1, index);
+}
+
+function openSlotBefore(board, index) {
+  if (index < 0 || index > board.length) return null;
+  const next = board.map((slot) => (slot ? { ...slot } : null));
+  if (index < next.length && !next[index]) return { board: next, placeAt: index };
+  if (index < next.length && splitsWord(next, index)) return { split: true };
+
+  const left = gapLeft(next, index);
+  const right = index < next.length ? gapRight(next, index) : -1;
+  if (left < 0 && right < 0) return null;
+  const useLeft = left >= 0 && (right < 0 || index - left <= right - index);
+  if (useLeft) {
+    for (let i = left; i < index - 1; i += 1) next[i] = next[i + 1];
+    next[index - 1] = null;
+    return { board: next, placeAt: index - 1 };
+  }
+  for (let i = right; i > index; i -= 1) next[i] = next[i - 1];
+  next[index] = null;
+  return { board: next, placeAt: index };
+}
+
+export function insertFromRack(state, rackIndex, beforeIndex) {
+  if (state.status !== "playing") return fail(state, "The game is over.");
+  if (rackIndex < 0 || rackIndex >= state.rack.length) return fail(state, "No letter selected.");
+  const opened = openSlotBefore(state.board, beforeIndex);
+  if (opened?.split) return fail(state, "That would split a word.");
+  if (!opened) return fail(state, "No gap can shift aside for that letter.");
+  const next = cloneState(state);
+  next.board = opened.board;
+  const letter = next.rack.splice(rackIndex, 1)[0];
+  next.board[opened.placeAt] = { letter, locked: false, fresh: true, id: next.nextId, group: null };
+  next.nextId += 1;
+  next.selected = { type: "slot", slotIndex: opened.placeAt };
+  return succeed(next, `Placed ${letter}.`);
 }
 
 export function endRound(state, words) {
   if (state.status !== "playing") return fail(state, "The game is over.");
+  const peeling = blockIfPeeling(state);
+  if (peeling) return peeling;
   const error = validateBoard(state, words);
   if (error) {
     const next = cloneState(state);
@@ -326,19 +541,25 @@ export function endRound(state, words) {
   }
 
   const next = cloneState(state);
-  const gained = scoreBoard(next.board);
+  const gained = scoreBoard(next.board, next.minLen);
   next.score += gained;
   lockRuns(next);
-  next.board = [null, ...next.board, null];
+  const before = next.board.length;
+  next.board = growBoard(next.board, next.mode);
+  const grew = next.board.length - before;
   next.round += 1;
   drawIntoRack(next);
   next.selected = null;
-  next.message = `Round scored ${gained}. The bridge grew by 2.`;
+  next.message = `Round scored ${gained}. The bridge grew by ${grew}.`;
   return succeed(next, next.message);
 }
 
 export function selectRack(state, rackIndex) {
   const next = cloneState(state);
+  if (state.selected?.type === "rack" && state.selected.rackIndex === rackIndex) {
+    next.selected = null;
+    return next;
+  }
   next.selected = { type: "rack", rackIndex };
   return next;
 }

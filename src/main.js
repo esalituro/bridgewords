@@ -6,13 +6,14 @@ import {
   createGame,
   emptyCount,
   endRound,
+  insertFromRack,
   LETTER_VALUES,
   moveLoose,
   placeFromRack,
   returnToRack,
   selectRack,
   selectSlot,
-  slideWord,
+  slideWordTo,
   unweldAt,
   weldAt,
 } from "./game.js";
@@ -22,6 +23,9 @@ const app = document.querySelector("#app");
 let words = new Set();
 let game = null;
 let mode = "easy";
+let drag = null;
+let nativeDrag = false;
+let suppressClick = false;
 
 function render() {
   if (!game) {
@@ -35,12 +39,13 @@ function render() {
 
   app.innerHTML = `
     <h1>BridgeWords</h1>
-    <p class="lede">Fill the growing bridge, slide words through gaps, and stay under ${COLLAPSE_AT} empty slots.</p>
+    <p class="lede">Fill the growing bridge, slide words through gaps, and stay under ${COLLAPSE_AT} empty slots. ${mode === "seams" ? "Each round opens a gap only where a word touches another word or an end." : "Each round adds one empty slot at each end."}</p>
     <div class="toolbar">
       <label>Mode
         <select id="mode">
           <option value="easy" ${mode === "easy" ? "selected" : ""}>Easy · 2 letters</option>
           <option value="hard" ${mode === "hard" ? "selected" : ""}>Harder · 3 letters</option>
+          <option value="seams" ${mode === "seams" ? "selected" : ""}>Seams · gaps between words</option>
         </select>
       </label>
       <button class="action" id="new-game">New game</button>
@@ -56,33 +61,29 @@ function render() {
       <div class="bridge-wrap">
         <div class="bridge-scale">
           <div class="bridge ${sagClass}" id="bridge">
-            ${bridgeHtml(game.board, selected, LETTER_VALUES, game.minLen, words)}
+            ${bridgeHtml(game.board, selected, LETTER_VALUES, game.minLen, words, game.pendingPeel?.id ?? null)}
           </div>
         </div>
       </div>
-      <p class="hint">Click a rack letter, then an empty slot. Short leftovers are marked too short and need to be welded to touching letters. To unweld, click the first letter of the right-hand piece, then Unweld here. Unweld can leave a short leftover or an unfinished piece; fix those before ending the round.</p>
+      <p class="hint">Drag tiles into the channel, drag words through gaps, use a join to weld or split.</p>
     </section>
     <section class="panel">
       <div class="rack" id="rack">
         ${game.rack.map((letter, index) => {
           const selectedRack = selected?.type === "rack" && selected.rackIndex === index;
-          return `<button class="tile ${selectedRack ? "selected" : ""}" data-rack="${index}">${letter}<small>${LETTER_VALUES[letter] || 0}</small></button>`;
+          return `<button class="tile ${selectedRack ? "selected" : ""}" data-rack="${index}" draggable="true">${letter}<small>${LETTER_VALUES[letter] || 0}</small></button>`;
         }).join("")}
       </div>
+      <p class="pool-legend"><span class="swatch rack-swatch"></span> Still on the rack <span class="swatch fresh-swatch"></span> Added to the bridge this round</p>
       <div class="actions" style="margin-top:14px">
-        <button class="action" id="slide-left">Slide left</button>
-        <button class="action" id="slide-right">Slide right</button>
-        <button class="action" id="weld">Weld</button>
-        <button class="action" id="unweld">Unweld here</button>
-        <button class="action" id="return">Return letter</button>
         <button class="action primary" id="end-round">End round</button>
       </div>
       <p class="message ${game.status === "collapsed" ? "game-over" : ""}">${game.message}</p>
     </section>
   `;
 
-  bind();
   fitBridge();
+  clearGhosts();
 }
 
 function fitBridge() {
@@ -109,66 +110,298 @@ function apply(result) {
   render();
 }
 
-function selectedSlot() {
-  return game.selected?.type === "slot" ? game.selected.slotIndex : -1;
+function clearDropReady() {
+  document.querySelectorAll(".drop-ready").forEach((node) => node.classList.remove("drop-ready"));
 }
 
-function bind() {
-  document.querySelector("#mode").addEventListener("change", (event) => {
-    mode = event.target.value;
+function targetsFromNode(node) {
+  if (!node) return {};
+  return {
+    rack: node.closest("#rack"),
+    slot: node.closest("[data-slot]"),
+    split: node.closest("[data-split]"),
+  };
+}
+
+function dropTarget(x, y) {
+  const node = document.elementsFromPoint(x, y).find((el) => app.contains(el));
+  return targetsFromNode(node);
+}
+
+function markDropReady(x, y) {
+  clearDropReady();
+  const target = dropTarget(x, y);
+  if (target.split) target.split.classList.add("drop-ready");
+  else if (target.slot) target.slot.classList.add("drop-ready");
+  else if (target.rack) target.rack.classList.add("drop-ready");
+}
+
+function clearGhosts() {
+  document.querySelectorAll(".drag-ghost").forEach((node) => node.remove());
+}
+
+function startGhost(label, x, y) {
+  clearGhosts();
+  const ghost = document.createElement("div");
+  ghost.className = "tile drag-ghost";
+  ghost.textContent = label;
+  ghost.style.left = `${x}px`;
+  ghost.style.top = `${y}px`;
+  document.body.appendChild(ghost);
+  return ghost;
+}
+
+function finishDrag(x, y, node = null) {
+  if (!drag) return;
+  nativeDrag = false;
+  const current = drag;
+  drag = null;
+  current.ghost?.remove();
+  clearGhosts();
+  clearDropReady();
+  if (!current.moved) return;
+
+  suppressClick = true;
+  setTimeout(() => {
+    suppressClick = false;
+  }, 0);
+  const target = node ? targetsFromNode(node) : dropTarget(x, y);
+
+  if (current.kind === "rack") {
+    if (target.split) {
+      apply(insertFromRack(game, current.rackIndex, Number(target.split.dataset.split)));
+      return;
+    }
+    if (target.slot && !game.board[Number(target.slot.dataset.slot)]) {
+      apply(placeFromRack(game, current.rackIndex, Number(target.slot.dataset.slot)));
+      return;
+    }
+    render();
+    return;
+  }
+
+  if (current.kind === "loose") {
+    if (target.rack) {
+      apply(returnToRack(game, current.slotIndex));
+      return;
+    }
+    if (target.slot && !game.board[Number(target.slot.dataset.slot)]) {
+      apply(moveLoose(game, current.slotIndex, Number(target.slot.dataset.slot)));
+      return;
+    }
+    render();
+    return;
+  }
+
+  if (current.kind === "word" && target.slot && !game.board[Number(target.slot.dataset.slot)]) {
+    apply(slideWordTo(game, current.slotIndex, Number(target.slot.dataset.slot)));
+    return;
+  }
+  render();
+}
+
+function beginDrag(kind, payload, label, x, y) {
+  drag = {
+    kind,
+    ...payload,
+    label,
+    startX: x,
+    startY: y,
+    moved: false,
+    ghost: null,
+  };
+}
+
+function onDragStart(event) {
+  if (!game) return;
+  const rack = event.target.closest("[data-rack]");
+  if (rack) {
+    nativeDrag = true;
+    beginDrag("rack", { rackIndex: Number(rack.dataset.rack) }, rack.childNodes[0].textContent, event.clientX, event.clientY);
+    event.dataTransfer?.setData("text/plain", rack.childNodes[0].textContent);
+    return;
+  }
+  const loose = event.target.closest("[data-loose]");
+  if (loose) {
+    nativeDrag = true;
+    beginDrag("loose", { slotIndex: Number(loose.dataset.loose) }, loose.childNodes[0].textContent, event.clientX, event.clientY);
+    event.dataTransfer?.setData("text/plain", loose.childNodes[0].textContent);
+    return;
+  }
+  const locked = event.target.closest("[data-slot]");
+  const word = event.target.closest(".word");
+  if (word && locked && game.board[Number(locked.dataset.slot)]?.locked) {
+    nativeDrag = true;
+    beginDrag("word", { slotIndex: Number(locked.dataset.slot) }, word.dataset.word, event.clientX, event.clientY);
+    event.dataTransfer?.setData("text/plain", word.dataset.word);
+  }
+}
+
+function onDragOver(event) {
+  if (!drag) return;
+  event.preventDefault();
+  drag.moved = true;
+  markDropReady(event.clientX, event.clientY);
+}
+
+function onDrop(event) {
+  if (!drag) return;
+  event.preventDefault();
+  drag.moved = true;
+  finishDrag(event.clientX, event.clientY, event.target);
+}
+
+function onDragEnd() {
+  if (!drag) {
+    nativeDrag = false;
+    clearGhosts();
+    return;
+  }
+  drag.ghost?.remove();
+  clearGhosts();
+  clearDropReady();
+  drag = null;
+  nativeDrag = false;
+}
+
+function onPointerDown(event) {
+  if (event.button !== 0 || !game) return;
+  const join = event.target.closest(".join, .split");
+  if (join) return;
+
+  const rack = event.target.closest("[data-rack]");
+  if (rack) {
+    drag = {
+      kind: "rack",
+      rackIndex: Number(rack.dataset.rack),
+      label: rack.childNodes[0].textContent,
+      startX: event.clientX,
+      startY: event.clientY,
+      moved: false,
+      ghost: null,
+    };
+    return;
+  }
+
+  const loose = event.target.closest("[data-loose]");
+  if (loose) {
+    drag = {
+      kind: "loose",
+      slotIndex: Number(loose.dataset.loose),
+      label: loose.childNodes[0].textContent,
+      startX: event.clientX,
+      startY: event.clientY,
+      moved: false,
+      ghost: null,
+    };
+    return;
+  }
+
+  const word = event.target.closest(".word");
+  const tile = event.target.closest("[data-slot]");
+  if (word && tile && game.board[Number(tile.dataset.slot)]?.locked) {
+    drag = {
+      kind: "word",
+      slotIndex: Number(tile.dataset.slot),
+      label: word.dataset.word,
+      startX: event.clientX,
+      startY: event.clientY,
+      moved: false,
+      ghost: null,
+    };
+  }
+}
+
+function onPointerMove(event) {
+  if (!drag) return;
+  const dx = event.clientX - drag.startX;
+  const dy = event.clientY - drag.startY;
+  if (!drag.moved && Math.hypot(dx, dy) < 6) return;
+  drag.moved = true;
+  if (!drag.ghost) drag.ghost = startGhost(drag.label, event.clientX, event.clientY);
+  drag.ghost.style.left = `${event.clientX}px`;
+  drag.ghost.style.top = `${event.clientY}px`;
+  markDropReady(event.clientX, event.clientY);
+}
+
+function onPointerUp(event) {
+  if (nativeDrag) return;
+  finishDrag(event.clientX, event.clientY);
+}
+
+function onClick(event) {
+  if (suppressClick) {
+    suppressClick = false;
+    event.preventDefault();
+    event.stopPropagation();
+    return;
+  }
+  if (!game) return;
+
+  if (event.target.closest("#new-game")) {
     game = createGame({ mode });
     render();
-  });
-  document.querySelector("#new-game").addEventListener("click", () => {
-    game = createGame({ mode });
-    render();
-  });
-
-  document.querySelectorAll("[data-rack]").forEach((button) => {
-    button.addEventListener("click", () => {
-      game = selectRack(game, Number(button.dataset.rack));
-      render();
-    });
-  });
-
-  document.querySelectorAll("[data-slot]").forEach((button) => {
-    button.addEventListener("click", () => {
-      const slotIndex = Number(button.dataset.slot);
-      const selected = game.selected;
-      if (selected?.type === "rack" && !game.board[slotIndex]) {
-        apply(placeFromRack(game, selected.rackIndex, slotIndex));
-        return;
-      }
-      if (selected?.type === "slot" && selected.slotIndex !== slotIndex && !game.board[slotIndex]) {
-        const from = game.board[selected.slotIndex];
-        if (from && !from.locked) {
-          apply(moveLoose(game, selected.slotIndex, slotIndex));
-          return;
-        }
-      }
-      game = selectSlot(game, slotIndex);
-      render();
-    });
-  });
-
-  document.querySelector("#slide-left").addEventListener("click", () => {
-    apply(slideWord(game, selectedSlot(), -1));
-  });
-  document.querySelector("#slide-right").addEventListener("click", () => {
-    apply(slideWord(game, selectedSlot(), 1));
-  });
-  document.querySelector("#weld").addEventListener("click", () => {
-    apply(weldAt(game, selectedSlot(), words));
-  });
-  document.querySelector("#unweld").addEventListener("click", () => {
-    apply(unweldAt(game, selectedSlot(), words));
-  });
-  document.querySelector("#return").addEventListener("click", () => {
-    apply(returnToRack(game, selectedSlot()));
-  });
-  document.querySelector("#end-round").addEventListener("click", () => {
+    return;
+  }
+  if (event.target.closest("#end-round")) {
     apply(endRound(game, words));
-  });
+    return;
+  }
+
+  const rack = event.target.closest("[data-rack]");
+  if (rack) {
+    game = selectRack(game, Number(rack.dataset.rack));
+    render();
+    return;
+  }
+
+  const split = event.target.closest("[data-split]");
+  if (split && game.selected?.type === "rack") {
+    apply(insertFromRack(game, game.selected.rackIndex, Number(split.dataset.split)));
+    return;
+  }
+
+  const weld = event.target.closest("[data-weld]");
+  if (weld) {
+    apply(weldAt(game, Number(weld.dataset.weld), words));
+    return;
+  }
+
+  const unweld = event.target.closest("[data-unweld]");
+  if (unweld) {
+    apply(unweldAt(game, Number(unweld.dataset.unweld), words));
+    return;
+  }
+
+  const slotButton = event.target.closest("[data-slot]");
+  if (!slotButton) return;
+  const slotIndex = Number(slotButton.dataset.slot);
+  const selected = game.selected;
+
+  if (selected?.type === "rack" && !game.board[slotIndex]) {
+    apply(placeFromRack(game, selected.rackIndex, slotIndex));
+    return;
+  }
+  if (selected?.type === "slot" && selected.slotIndex !== slotIndex && !game.board[slotIndex]) {
+    const from = game.board[selected.slotIndex];
+    if (from && !from.locked) {
+      apply(moveLoose(game, selected.slotIndex, slotIndex));
+      return;
+    }
+    if (from?.locked) {
+      apply(slideWordTo(game, selected.slotIndex, slotIndex));
+      return;
+    }
+  }
+  game = selectSlot(game, slotIndex);
+  render();
+}
+
+function onChange(event) {
+  if (event.target.id !== "mode") return;
+  mode = event.target.value;
+  game = createGame({ mode });
+  render();
 }
 
 async function boot() {
@@ -176,6 +409,15 @@ async function boot() {
   words = parseWordList(await response.text());
   game = createGame({ mode });
   window.addEventListener("resize", fitBridge);
+  app.addEventListener("click", onClick);
+  app.addEventListener("change", onChange);
+  app.addEventListener("pointerdown", onPointerDown);
+  app.addEventListener("dragstart", onDragStart);
+  app.addEventListener("dragover", onDragOver);
+  app.addEventListener("drop", onDrop);
+  app.addEventListener("dragend", onDragEnd);
+  window.addEventListener("pointermove", onPointerMove);
+  window.addEventListener("pointerup", onPointerUp);
   render();
 }
 

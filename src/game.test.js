@@ -6,14 +6,20 @@ import {
   createGame,
   emptyCount,
   endRound,
+  growBoard,
+  insertFromRack,
   letterRuns,
   lockedGroups,
   wordRuns,
   moveLoose,
+  pendingPeelSlot,
   placeFromRack,
+  placedThisRound,
   returnToRack,
   scoreBoard,
+  selectRack,
   slideWord,
+  slideWordTo,
   unweldAt,
   validateBoard,
   weldAt,
@@ -50,11 +56,14 @@ describe("BridgeWords engine", () => {
   it("starts with a 3-slot bridge and a rack of 7", () => {
     const easy = createGame({ mode: "easy", rng: seededRng() });
     const hard = createGame({ mode: "hard", rng: seededRng() });
+    const seams = createGame({ mode: "seams", rng: seededRng() });
     expect(easy.board).toHaveLength(3);
     expect(hard.board).toHaveLength(3);
+    expect(seams.board).toHaveLength(3);
     expect(easy.rack).toHaveLength(7);
     expect(easy.minLen).toBe(2);
     expect(hard.minLen).toBe(3);
+    expect(seams.minLen).toBe(2);
   });
 
   it("scores a legal end-of-round bridge and grows from the edges", () => {
@@ -72,6 +81,55 @@ describe("BridgeWords engine", () => {
     expect(result.state.rack).toHaveLength(7);
   });
 
+  it("grows seams mode by adding gaps between words and at the ends", () => {
+    const board = [
+      { letter: "I", locked: true, id: 1, group: 1 },
+      { letter: "F", locked: true, id: 2, group: 1 },
+      { letter: "R", locked: true, id: 3, group: 2 },
+      { letter: "O", locked: true, id: 4, group: 2 },
+      { letter: "A", locked: true, id: 5, group: 2 },
+      { letter: "D", locked: true, id: 6, group: 2 },
+    ];
+    expect(growBoard(board, "easy").map((slot) => slot?.letter || "_").join("")).toBe("_IFROAD_");
+    expect(growBoard(board, "seams").map((slot) => slot?.letter || "_").join("")).toBe("_IF_ROAD_");
+    expect(growBoard([
+      null,
+      ...board,
+    ], "seams").map((slot) => slot?.letter || "_").join("")).toBe("_IF_ROAD_");
+  });
+
+  it("does not widen seams gaps that are already open", () => {
+    const board = [
+      null,
+      { letter: "I", locked: true, id: 1, group: 1 },
+      { letter: "F", locked: true, id: 2, group: 1 },
+      null,
+      { letter: "R", locked: true, id: 3, group: 2 },
+      { letter: "O", locked: true, id: 4, group: 2 },
+      { letter: "A", locked: true, id: 5, group: 2 },
+      { letter: "D", locked: true, id: 6, group: 2 },
+      null,
+    ];
+    expect(growBoard(board, "seams").map((slot) => slot?.letter || "_").join("")).toBe("_IF_ROAD_");
+  });
+
+  it("collapses seams mode when too many small words open more gaps than a rack can fill", () => {
+    const game = createGame({ mode: "seams", rng: seededRng(14) });
+    const letters = "ATISISATATAT";
+    game.board = [...letters].map((letter, index) => ({
+      letter,
+      locked: true,
+      id: index + 1,
+      group: Math.floor(index / 2) + 1,
+    }));
+    const grown = endRound(game, words);
+    expect(grown.ok).toBe(true);
+    expect(emptyCount(grown.state.board)).toBeGreaterThanOrEqual(COLLAPSE_AT);
+    const collapsed = endRound(grown.state, words);
+    expect(collapsed.ok).toBe(false);
+    expect(collapsed.state.status).toBe("collapsed");
+  });
+
   it("rejects a short or unknown run", () => {
     let game = fillRack(createGame({ mode: "hard", rng: seededRng(3) }), "ATXXXXX");
     game.board = [
@@ -83,6 +141,46 @@ describe("BridgeWords engine", () => {
     expect(validateBoard(game, words)).toMatch(/shorter than 3/);
     game.board[2] = { letter: "Z", locked: false, id: 99, group: null };
     expect(validateBoard(game, words)).toMatch(/not in the word list/);
+  });
+
+  it("stitches a triad in harder mode and leaves a pair unstitched", () => {
+    const pair = [
+      { letter: "A", locked: false, id: 1, group: null },
+      { letter: "T", locked: false, id: 2, group: null },
+    ];
+    const triad = [
+      { letter: "C", locked: false, id: 1, group: null },
+      { letter: "A", locked: false, id: 2, group: null },
+      { letter: "T", locked: false, id: 3, group: null },
+    ];
+    expect(wordRuns(pair, 2).map((run) => run.text)).toEqual(["AT"]);
+    expect(wordRuns(pair, 3).map((run) => run.text)).toEqual(["A", "T"]);
+    expect(wordRuns(triad, 3).map((run) => run.text)).toEqual(["CAT"]);
+  });
+
+  it("refuses to weld a 2-letter pair in harder mode", () => {
+    const game = createGame({ mode: "hard", rng: seededRng(37) });
+    game.board = [
+      { letter: "A", locked: false, fresh: true, id: 1, group: null },
+      { letter: "T", locked: false, fresh: true, id: 2, group: null },
+      null,
+    ];
+    const welded = weldAt(game, 0, words);
+    expect(welded.ok).toBe(false);
+    expect(wordRuns(game.board, game.minLen).map((run) => run.text)).toEqual(["A", "T"]);
+  });
+
+  it("lets three loose letters stand as a triad in harder mode", () => {
+    const game = createGame({ mode: "hard", rng: seededRng(38) });
+    game.board = [
+      { letter: "C", locked: false, fresh: true, id: 1, group: null },
+      { letter: "A", locked: false, fresh: true, id: 2, group: null },
+      { letter: "T", locked: false, fresh: true, id: 3, group: null },
+      null,
+      null,
+    ];
+    expect(wordRuns(game.board, game.minLen).map((run) => run.text)).toEqual(["CAT"]);
+    expect(validateBoard(game, words)).toBe("");
   });
 
   it("lets a locked word slide through a gap", () => {
@@ -149,7 +247,7 @@ describe("BridgeWords engine", () => {
     expect(welded.state.board[0].locked).toBe(true);
   });
 
-  it("unwelds HOTS beside MAW so EH and TOTS can be made", () => {
+  it("rejects an unweld that would not leave two legal words", () => {
     const game = createGame({ mode: "easy", rng: seededRng(12) });
     game.board = [
       { letter: "M", locked: true, id: 1, group: 1 },
@@ -160,29 +258,69 @@ describe("BridgeWords engine", () => {
       { letter: "O", locked: true, id: 6, group: 2 },
       { letter: "T", locked: true, id: 7, group: 2 },
       { letter: "S", locked: true, id: 8, group: 2 },
-      null,
     ];
-    game.rack = ["T", "X", "X", "X", "X", "X"];
-    expect(wordRuns(game.board).map((run) => run.text)).toEqual(["MAW", "E", "HOTS"]);
-
     const split = unweldAt(game, 5, words);
-    expect(split.ok).toBe(true);
-    expect(wordRuns(split.state.board).map((run) => run.text)).toEqual(["MAW", "EH", "OTS"]);
-
-    const slid = slideWord(split.state, 5, 1);
-    expect(slid.ok).toBe(true);
-    const placed = placeFromRack(slid.state, 0, 5);
-    expect(placed.ok).toBe(true);
-    const welded = weldAt(placed.state, 5, words);
-    expect(welded.ok).toBe(true);
-    expect(wordRuns(welded.state.board).map((run) => run.text)).toEqual(["MAW", "EH", "TOTS"]);
-
-    const ended = endRound(welded.state, words);
-    expect(ended.ok).toBe(true);
-    expect(ended.state.score).toBe(wordScore("MAW") + wordScore("EH") + wordScore("TOTS"));
+    expect(split.ok).toBe(false);
+    expect(split.error).toMatch(/not a legal unweld|too short/);
   });
 
-  it("lets unweld leave a short leftover that still needs welding", () => {
+  it("welds a single letter onto a touching word", () => {
+    const game = createGame({ mode: "easy", rng: seededRng(15) });
+    game.board = [
+      { letter: "A", locked: true, id: 1, group: 1 },
+      { letter: "T", locked: true, id: 2, group: 1 },
+      { letter: "E", locked: false, id: 3, group: null },
+    ];
+    const welded = weldAt(game, 2, words);
+    expect(welded.ok).toBe(true);
+    expect(wordRuns(welded.state.board).map((run) => run.text)).toEqual(["ATE"]);
+  });
+
+  it("welds a touching span into one word when the pairs are not words", () => {
+    const game = createGame({ mode: "easy", rng: seededRng(16) });
+    game.board = [
+      { letter: "A", locked: true, id: 1, group: 1 },
+      { letter: "L", locked: true, id: 2, group: 1 },
+      { letter: "I", locked: true, id: 3, group: 1 },
+      { letter: "G", locked: true, id: 4, group: 2 },
+      { letter: "N", locked: true, id: 5, group: 3 },
+    ];
+    expect(wordRuns(game.board).map((run) => run.text)).toEqual(["ALI", "G", "N"]);
+    const pair = weldAt(game, 3, words);
+    expect(pair.ok).toBe(true);
+    expect(wordRuns(pair.state.board).map((run) => run.text)).toEqual(["ALIGN"]);
+  });
+
+  it("welds two new letters onto the same word without swallowing the packed bridge", () => {
+    const game = createGame({ mode: "easy", rng: seededRng(36) });
+    game.board = [
+      { letter: "C", locked: true, id: 1, group: 1 },
+      { letter: "R", locked: true, id: 2, group: 1 },
+      { letter: "A", locked: true, id: 3, group: 1 },
+      { letter: "S", locked: true, id: 4, group: 1 },
+      { letter: "H", locked: true, id: 5, group: 1 },
+      { letter: "E", locked: true, id: 6, group: 1 },
+      { letter: "R", locked: true, id: 7, group: 1 },
+      { letter: "L", locked: false, fresh: true, id: 8, group: null },
+      { letter: "I", locked: true, id: 9, group: 2 },
+      { letter: "F", locked: true, id: 10, group: 2 },
+      { letter: "E", locked: false, fresh: true, id: 11, group: null },
+      { letter: "N", locked: true, id: 12, group: 3 },
+      { letter: "O", locked: true, id: 13, group: 3 },
+      { letter: "R", locked: true, id: 14, group: 3 },
+      { letter: "I", locked: true, id: 15, group: 3 },
+    ];
+    expect(wordRuns(game.board).map((run) => run.text)).toEqual(["CRASHER", "L", "IF", "E", "NORI"]);
+    game.nextGroup = 4;
+    const welded = weldAt(game, 7, words);
+    expect(welded.ok).toBe(true);
+    expect(wordRuns(welded.state.board).map((run) => run.text)).toEqual(["CRASHER", "LIFE", "NORI"]);
+    const fromRight = weldAt(game, 9, words);
+    expect(fromRight.ok).toBe(true);
+    expect(wordRuns(fromRight.state.board).map((run) => run.text)).toEqual(["CRASHER", "LIFE", "NORI"]);
+  });
+
+  it("refuses to unweld HOTS into leftovers", () => {
     const game = createGame({ mode: "easy", rng: seededRng(13) });
     game.board = [
       { letter: "H", locked: true, id: 1, group: 1 },
@@ -191,9 +329,7 @@ describe("BridgeWords engine", () => {
       { letter: "S", locked: true, id: 4, group: 1 },
     ];
     const split = unweldAt(game, 1, words);
-    expect(split.ok).toBe(true);
-    expect(wordRuns(split.state.board).map((run) => run.text)).toEqual(["H", "OTS"]);
-    expect(validateBoard(split.state, words)).toMatch(/shorter than 2/);
+    expect(split.ok).toBe(false);
   });
 
   it("unwelds newly placed letters with an older word", () => {
@@ -216,6 +352,16 @@ describe("BridgeWords engine", () => {
     expect(ended.state.score).toBe(wordScore("ROES") + wordScore("LIP"));
   });
 
+  it("marks letters placed this round and clears them after the round ends", () => {
+    let game = fillRack(createGame({ mode: "easy", rng: seededRng(17) }), "ATXXXXX");
+    game = placeFromRack(game, 0, 0).state;
+    game = placeFromRack(game, 0, 1).state;
+    expect(placedThisRound(game.board).map((slot) => slot.letter)).toEqual(["A", "T"]);
+    const ended = endRound(game, words);
+    expect(ended.ok).toBe(true);
+    expect(placedThisRound(ended.state.board)).toEqual([]);
+  });
+
   it("moves a loose letter into a gap", () => {
     let game = fillRack(createGame({ mode: "easy", rng: seededRng(9) }), "ATXXXXX");
     game = placeFromRack(game, 0, 0).state;
@@ -223,5 +369,279 @@ describe("BridgeWords engine", () => {
     expect(moved.ok).toBe(true);
     expect(moved.state.board[0]).toBeNull();
     expect(moved.state.board[1].letter).toBe("A");
+  });
+
+  it("peels a single letter when the remainder is still a word", () => {
+    const game = createGame({ mode: "easy", rng: seededRng(18) });
+    game.board = [
+      { letter: "A", locked: true, id: 1, group: 1 },
+      { letter: "T", locked: true, id: 2, group: 1 },
+      { letter: "E", locked: true, id: 3, group: 1 },
+      null,
+    ];
+    const peeled = unweldAt(game, 2, words);
+    expect(peeled.ok).toBe(true);
+    expect(wordRuns(peeled.state.board).map((run) => run.text)).toEqual(["AT", "E"]);
+    expect(peeled.state.pendingPeel).toEqual({ id: 3, letter: "E" });
+    expect(pendingPeelSlot(peeled.state)).toBe(2);
+    expect(endRound(peeled.state, words).ok).toBe(false);
+    expect(slideWord(peeled.state, 0, 1).ok).toBe(false);
+  });
+
+  it("refuses to peel a letter when the remainder is not a word", () => {
+    const game = createGame({ mode: "easy", rng: seededRng(19) });
+    game.board = [
+      { letter: "R", locked: true, id: 1, group: 1 },
+      { letter: "O", locked: true, id: 2, group: 1 },
+      { letter: "A", locked: true, id: 3, group: 1 },
+      { letter: "D", locked: true, id: 4, group: 1 },
+    ];
+    const peeled = unweldAt(game, 3, words);
+    expect(peeled.ok).toBe(false);
+    expect(peeled.error).toMatch(/too short|not a legal unweld/);
+  });
+
+  it("slides a peeled letter through adjacent gaps and welds it onto a word", () => {
+    const game = createGame({ mode: "easy", rng: seededRng(20) });
+    game.board = [
+      { letter: "A", locked: true, id: 1, group: 1 },
+      { letter: "T", locked: true, id: 2, group: 1 },
+      { letter: "E", locked: true, id: 3, group: 1 },
+      null,
+      null,
+      { letter: "G", locked: true, id: 4, group: 2 },
+      { letter: "O", locked: true, id: 5, group: 2 },
+    ];
+    let next = unweldAt(game, 2, words).state;
+    expect(slideWord(next, 2, 1).ok).toBe(true);
+    next = slideWord(next, 2, 1).state;
+    expect(next.board.map((slot) => slot?.letter || "_").join("")).toBe("AT_E_GO");
+    expect(slideWord(next, 3, 1).ok).toBe(true);
+    next = slideWord(next, 3, 1).state;
+    expect(next.board.map((slot) => slot?.letter || "_").join("")).toBe("AT__EGO");
+    const welded = weldAt(next, 4, words);
+    expect(welded.ok).toBe(true);
+    expect(welded.state.pendingPeel).toBeNull();
+    expect(wordRuns(welded.state.board).map((run) => run.text)).toEqual(["AT", "EGO"]);
+    expect(endRound(welded.state, words).ok).toBe(true);
+  });
+
+  it("welds a peeled letter onto another letter as a 2-letter word", () => {
+    const game = createGame({ mode: "easy", rng: seededRng(21) });
+    game.board = [
+      { letter: "A", locked: true, id: 1, group: 1 },
+      { letter: "T", locked: true, id: 2, group: 1 },
+      { letter: "E", locked: true, id: 3, group: 1 },
+      null,
+      { letter: "L", locked: false, id: 4, group: null },
+    ];
+    const peeled = unweldAt(game, 2, words);
+    expect(peeled.ok).toBe(true);
+    const slid = slideWord(peeled.state, 2, 1);
+    expect(slid.ok).toBe(true);
+    const welded = weldAt(slid.state, 3, words);
+    expect(welded.ok).toBe(true);
+    expect(wordRuns(welded.state.board).map((run) => run.text)).toEqual(["AT", "EL"]);
+    expect(welded.state.pendingPeel).toBeNull();
+  });
+
+  it("peels a letter from the left end of a word", () => {
+    const game = createGame({ mode: "easy", rng: seededRng(22) });
+    game.board = [
+      { letter: "S", locked: true, id: 1, group: 1 },
+      { letter: "L", locked: true, id: 2, group: 1 },
+      { letter: "I", locked: true, id: 3, group: 1 },
+      { letter: "P", locked: true, id: 4, group: 1 },
+    ];
+    const peeled = unweldAt(game, 1, words);
+    expect(peeled.ok).toBe(true);
+    expect(wordRuns(peeled.state.board).map((run) => run.text)).toEqual(["S", "LIP"]);
+    expect(peeled.state.pendingPeel.letter).toBe("S");
+  });
+
+  it("lets a rack letter be placed while a peel is waiting to weld", () => {
+    const game = createGame({ mode: "easy", rng: seededRng(23) });
+    game.board = [
+      { letter: "A", locked: true, id: 1, group: 1 },
+      { letter: "N", locked: true, id: 2, group: 1 },
+      null,
+      { letter: "Y", locked: true, id: 3, group: 2 },
+    ];
+    game.rack = ["B"];
+    game.nextGroup = 3;
+    game.pendingPeel = { id: 3, letter: "Y" };
+    const placed = placeFromRack(game, 0, 2);
+    expect(placed.ok).toBe(true);
+    expect(placed.state.board.map((slot) => slot?.letter || "_").join("")).toBe("ANBY");
+    expect(placed.state.pendingPeel).toEqual({ id: 3, letter: "Y" });
+  });
+
+  it("slides a word across more than one empty cell", () => {
+    const game = createGame({ mode: "easy", rng: seededRng(24) });
+    game.board = [
+      { letter: "T", locked: true, id: 1, group: 1 },
+      { letter: "O", locked: true, id: 2, group: 1 },
+      { letter: "P", locked: true, id: 3, group: 1 },
+      null,
+      null,
+      null,
+    ];
+    const slid = slideWordTo(game, 0, 5);
+    expect(slid.ok).toBe(true);
+    expect(slid.state.board.map((slot) => slot?.letter || "_").join("")).toBe("___TOP");
+  });
+
+  it("deselects a rack letter when it is clicked again", () => {
+    const game = createGame({ mode: "easy", rng: seededRng(28) });
+    const selected = selectRack(game, 0);
+    expect(selected.selected).toEqual({ type: "rack", rackIndex: 0 });
+    expect(selectRack(selected, 0).selected).toBeNull();
+  });
+
+  it("inserts a rack letter by shifting words toward the nearest gap", () => {
+    const game = createGame({ mode: "easy", rng: seededRng(29) });
+    game.board = [
+      { letter: "P", locked: true, id: 1, group: 1 },
+      { letter: "A", locked: true, id: 2, group: 1 },
+      { letter: "N", locked: true, id: 3, group: 1 },
+      null,
+      { letter: "D", locked: true, id: 4, group: 2 },
+      { letter: "O", locked: true, id: 5, group: 2 },
+      { letter: "E", locked: true, id: 6, group: 3 },
+    ];
+    game.rack = ["B"];
+    game.nextGroup = 4;
+    game.pendingPeel = { id: 6, letter: "E" };
+    const inserted = insertFromRack(game, 0, 6);
+    expect(inserted.ok).toBe(true);
+    expect(inserted.state.board.map((slot) => slot?.letter || "_").join("")).toBe("PANDOBE");
+    const welded = weldAt(inserted.state, 5, words);
+    expect(welded.ok).toBe(true);
+    expect(wordRuns(welded.state.board).map((run) => run.text)).toEqual(["PAN", "DO", "BE"]);
+  });
+
+  it("shifts a chain of words to open a middle slot", () => {
+    const game = createGame({ mode: "easy", rng: seededRng(30) });
+    game.board = [
+      { letter: "T", locked: true, id: 1, group: 1 },
+      { letter: "O", locked: true, id: 2, group: 1 },
+      null,
+      { letter: "P", locked: true, id: 3, group: 2 },
+      { letter: "A", locked: true, id: 4, group: 2 },
+      { letter: "N", locked: true, id: 5, group: 2 },
+      { letter: "D", locked: true, id: 6, group: 3 },
+      { letter: "O", locked: true, id: 7, group: 3 },
+      { letter: "E", locked: true, id: 8, group: 4 },
+    ];
+    game.rack = ["B"];
+    const inserted = insertFromRack(game, 0, 8);
+    expect(inserted.ok).toBe(true);
+    expect(inserted.state.board.map((slot) => slot?.letter || "_").join("")).toBe("TOPANDOBE");
+  });
+
+  it("refuses to insert when no gap can absorb the shift", () => {
+    const game = createGame({ mode: "easy", rng: seededRng(31) });
+    game.board = [
+      { letter: "D", locked: true, id: 1, group: 1 },
+      { letter: "O", locked: true, id: 2, group: 1 },
+      { letter: "E", locked: true, id: 3, group: 2 },
+    ];
+    game.rack = ["B"];
+    expect(insertFromRack(game, 0, 2).ok).toBe(false);
+  });
+
+  it("refuses to insert inside a word", () => {
+    const game = createGame({ mode: "easy", rng: seededRng(33) });
+    game.board = [
+      null,
+      { letter: "S", locked: true, id: 1, group: 1 },
+      { letter: "H", locked: true, id: 2, group: 1 },
+      { letter: "T", locked: true, id: 3, group: 2 },
+      { letter: "O", locked: true, id: 4, group: 2 },
+      { letter: "P", locked: true, id: 5, group: 2 },
+      null,
+    ];
+    game.rack = ["E"];
+    const inserted = insertFromRack(game, 0, 2);
+    expect(inserted.ok).toBe(false);
+    expect(inserted.error).toMatch(/split a word/);
+    expect(game.board.map((slot) => slot?.letter || "_").join("")).toBe("_SHTOP_");
+  });
+
+  it("inserts at a split without welding or splitting neighboring words", () => {
+    const game = createGame({ mode: "easy", rng: seededRng(34) });
+    game.board = [
+      null,
+      { letter: "S", locked: true, id: 1, group: 1 },
+      { letter: "H", locked: true, id: 2, group: 1 },
+      { letter: "T", locked: true, id: 3, group: 2 },
+      { letter: "O", locked: true, id: 4, group: 2 },
+      { letter: "P", locked: true, id: 5, group: 2 },
+      null,
+    ];
+    game.rack = ["E"];
+    const inserted = insertFromRack(game, 0, 3);
+    expect(inserted.ok).toBe(true);
+    expect(inserted.state.board.map((slot) => slot?.letter || "_").join("")).toBe("SHETOP_");
+    expect(wordRuns(inserted.state.board).map((run) => run.text)).toEqual(["SH", "E", "TOP"]);
+    expect(inserted.state.board.find((slot) => slot?.letter === "E")?.locked).toBe(false);
+  });
+
+  it("welds a letter to the left word when the right pair is not a word", () => {
+    const game = createGame({ mode: "easy", rng: seededRng(35) });
+    game.board = [
+      { letter: "S", locked: true, id: 1, group: 1 },
+      { letter: "H", locked: true, id: 2, group: 1 },
+      { letter: "E", locked: false, fresh: true, id: 3, group: null },
+      { letter: "T", locked: true, id: 4, group: 2 },
+      { letter: "O", locked: true, id: 5, group: 2 },
+      { letter: "P", locked: true, id: 6, group: 2 },
+    ];
+    const welded = weldAt(game, 2, words);
+    expect(welded.ok).toBe(true);
+    expect(wordRuns(welded.state.board).map((run) => run.text)).toEqual(["SHE", "TOP"]);
+  });
+
+  it("inserts B before a peeled E by shifting DO aside, then welds BE", () => {
+    const game = createGame({ mode: "easy", rng: seededRng(32) });
+    game.board = [
+      { letter: "P", locked: true, id: 1, group: 1 },
+      { letter: "A", locked: true, id: 2, group: 1 },
+      { letter: "N", locked: true, id: 3, group: 1 },
+      null,
+      { letter: "D", locked: true, id: 4, group: 2 },
+      { letter: "O", locked: true, id: 5, group: 2 },
+      { letter: "E", locked: true, id: 6, group: 3 },
+      { letter: "O", locked: true, id: 7, group: 4 },
+      { letter: "A", locked: true, id: 8, group: 4 },
+      { letter: "T", locked: true, id: 9, group: 4 },
+      { letter: "E", locked: true, id: 10, group: 4 },
+      { letter: "R", locked: true, id: 11, group: 4 },
+    ];
+    game.rack = ["B"];
+    game.nextGroup = 5;
+    game.pendingPeel = { id: 6, letter: "E" };
+    const inserted = insertFromRack(game, 0, 6);
+    expect(inserted.ok).toBe(true);
+    expect(inserted.state.board.map((slot) => slot?.letter || "_").join("")).toBe("PANDOBEOATER");
+    expect(inserted.state.board.find((slot) => slot?.letter === "B")?.locked).toBe(false);
+    const welded = weldAt(inserted.state, 5, words);
+    expect(welded.ok).toBe(true);
+    expect(wordRuns(welded.state.board).map((run) => run.text)).toEqual(["PAN", "DO", "BE", "OATER"]);
+    expect(welded.state.pendingPeel).toBeNull();
+  });
+
+  it("inserts at a packed end by shifting toward a gap", () => {
+    const game = createGame({ mode: "easy", rng: seededRng(27) });
+    game.board = [
+      null,
+      { letter: "A", locked: true, id: 1, group: 1 },
+      { letter: "T", locked: true, id: 2, group: 1 },
+    ];
+    game.rack = ["E"];
+    const inserted = insertFromRack(game, 0, 3);
+    expect(inserted.ok).toBe(true);
+    expect(inserted.state.board.map((slot) => slot?.letter || "_").join("")).toBe("ATE");
+    expect(wordRuns(inserted.state.board).map((run) => run.text)).toEqual(["AT", "E"]);
   });
 });
