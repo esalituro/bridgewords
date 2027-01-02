@@ -65,7 +65,7 @@ describe("bridge word markers", () => {
     expect(html.match(/class="slot/g)).toHaveLength(1);
   });
 
-  it("marks letters added to the bridge this round", () => {
+  it("marks letters added to the span this round", () => {
     const html = bridgeHtml(
       [
         { letter: "A", locked: true, id: 1, group: 1, fresh: false },
@@ -140,6 +140,19 @@ describe("bridge word markers", () => {
     expect(html).not.toContain('data-word="AT"');
     expect(html).toContain('data-word="CAT"');
     expect(html).toContain('aria-label="Word CAT"');
+  });
+
+  it("marks a newly dropped tile for the place animation", () => {
+    const html = bridgeHtml(
+      [{ letter: "A", locked: false, id: 4, group: null }, null, null],
+      null,
+      LETTER_VALUES,
+      2,
+      words,
+      null,
+      { dropped: [4], slid: {}, welded: [] },
+    );
+    expect(html).toContain("just-dropped");
   });
 
   it("marks a peeled letter waiting to be welded", () => {

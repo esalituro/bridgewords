@@ -184,10 +184,102 @@ h1 {
   letter-spacing: 0.04em;
 }
 
+.bridge-wrap.sag-1 .bridge-scale:not(.is-collapsed) { transform: translateY(2px) rotate(0.2deg); }
+.bridge-wrap.sag-2 .bridge-scale:not(.is-collapsed) { transform: translateY(5px) rotate(0.45deg); }
+.bridge-wrap.sag-3 .bridge-scale:not(.is-collapsed) { transform: translateY(9px) rotate(0.8deg); }
+.bridge-wrap.sag-4 .bridge-scale:not(.is-collapsed) { transform: translateY(14px) rotate(1.2deg); }
 .bridge.sag-1 { margin-top: 1px; }
 .bridge.sag-2 { border-bottom-color: #8a6238; }
 .bridge.sag-3 { border-bottom-color: #a86a32; }
 .bridge.sag-4 { border-bottom-color: var(--danger); }
+
+.bridge-scale {
+  transition: transform 0.28s ease;
+}
+
+.bridge-scale.is-collapsed {
+  transform: translateY(52px) rotate(8deg);
+}
+
+.bridge-scale.falling {
+  animation: bridge-fall 0.78s ease-in forwards;
+}
+
+.bridge.falling .tile {
+  animation: tile-scatter 0.82s ease-in forwards;
+}
+
+.bridge.falling .tile:nth-child(3n) { --scatter-x: -18px; --scatter-r: -16deg; }
+.bridge.falling .tile:nth-child(3n + 1) { --scatter-x: 14px; --scatter-r: 12deg; }
+.bridge.falling .tile:nth-child(3n + 2) { --scatter-x: 6px; --scatter-r: -8deg; }
+
+.bridge.is-collapsed .tile {
+  transform: translate(var(--scatter-x, 8px), 28px) rotate(var(--scatter-r, 10deg));
+  opacity: 0.72;
+}
+
+.bridge.just-grew {
+  animation: bridge-grew 0.42s ease-out;
+}
+
+.tile.just-dropped {
+  animation: tile-drop 0.4s cubic-bezier(0.2, 1.35, 0.4, 1);
+}
+
+.word.just-slid,
+.tile.just-slid {
+  animation: slide-in 0.3s ease-out;
+}
+
+.word.just-welded {
+  animation: weld-flash 0.48s ease-out;
+}
+
+@keyframes tile-drop {
+  0% { transform: translateY(-30px) scale(1.08); opacity: 0; }
+  62% { transform: translateY(5px) scale(0.97); opacity: 1; }
+  100% { transform: none; opacity: 1; }
+}
+
+@keyframes slide-in {
+  from { transform: translateX(var(--slide-x, 0px)); }
+  to { transform: none; }
+}
+
+@keyframes weld-flash {
+  0% { filter: brightness(1.45); box-shadow: 0 0 0 0 #f6d7a2; }
+  100% { filter: none; box-shadow: none; }
+}
+
+@keyframes bridge-grew {
+  0% { filter: brightness(1.18); }
+  100% { filter: none; }
+}
+
+@keyframes bridge-fall {
+  0% { transform: translateY(0) rotate(0); }
+  45% { transform: translateY(10px) rotate(2deg); }
+  100% { transform: translateY(52px) rotate(8deg); }
+}
+
+@keyframes tile-scatter {
+  0% { transform: none; opacity: 1; }
+  100% { transform: translate(var(--scatter-x, 8px), 28px) rotate(var(--scatter-r, 10deg)); opacity: 0.72; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bridge-scale,
+  .bridge-scale.falling,
+  .bridge.falling .tile,
+  .bridge.just-grew,
+  .tile.just-dropped,
+  .word.just-slid,
+  .tile.just-slid,
+  .word.just-welded {
+    animation: none;
+    transition: none;
+  }
+}
 
 .slot, .tile {
   width: 52px;
@@ -206,10 +298,15 @@ h1 {
 }
 
 .tile {
-  background: var(--tile);
+  background: linear-gradient(180deg, #f4ddb0 0%, var(--tile) 42%, #c9a15e 100%);
   color: var(--tile-ink);
   cursor: pointer;
   position: relative;
+  box-shadow:
+    inset 0 1px 0 #fff7,
+    inset 0 -2px 0 #0003,
+    0 3px 0 #5c4528,
+    0 7px 10px #0006;
 }
 
 .tile small {
@@ -222,16 +319,31 @@ h1 {
 .tile.locked { outline: 2px solid #8d6a32; }
 .tile.loose { outline: 2px dashed #d9783a; cursor: grab; }
 .tile.fresh {
-  background: #7eb7c9;
+  background: linear-gradient(180deg, #c5e7ef 0%, #7eb7c9 44%, #4f8ea0 100%);
   color: #16323a;
   outline: 2px solid #4f8ea0;
+  box-shadow:
+    inset 0 1px 0 #fff8,
+    inset 0 -2px 0 #0003,
+    0 3px 0 #2f6472,
+    0 7px 10px #0006;
 }
 .tile.peel {
   outline: 2px solid var(--accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 45%, transparent);
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--accent) 45%, transparent),
+    inset 0 1px 0 #fff7,
+    0 3px 0 #5c4528,
+    0 7px 10px #0006;
 }
 .tile.placed { cursor: pointer; }
-.tile.selected, .slot.selected { box-shadow: 0 0 0 3px var(--accent); }
+.tile.selected, .slot.selected {
+  box-shadow:
+    0 0 0 3px var(--accent),
+    inset 0 1px 0 #fff7,
+    0 3px 0 #5c4528,
+    0 7px 10px #0006;
+}
 
 .pool-legend {
   display: flex;

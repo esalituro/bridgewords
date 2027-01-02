@@ -1,8 +1,13 @@
 import { isWord } from "./dictionary.js";
 
 export const COLLAPSE_AT = 5;
+export const SEAMS_COLLAPSE_AT = 7;
 export const RACK_SIZE = 7;
 export const START_SPAN = 3;
+
+export function collapseAtFor(mode) {
+  return mode === "seams" ? SEAMS_COLLAPSE_AT : COLLAPSE_AT;
+}
 
 export const LETTER_VALUES = {
   A: 1, B: 3, C: 3, D: 2, E: 1, F: 4, G: 2, H: 4, I: 1, J: 8,
@@ -164,7 +169,7 @@ export function scoreBoard(board, minLen = 1) {
   return wordRuns(board, minLen).reduce((sum, run) => sum + wordScore(run.text), 0);
 }
 
-function cloneState(state) {
+export function cloneState(state) {
   return {
     ...state,
     board: state.board.map((slot) => (slot ? { ...slot } : null)),
@@ -227,6 +232,7 @@ export function createGame({ mode = "easy", rng = Math.random } = {}) {
   const state = {
     mode,
     minLen,
+    collapseAt: collapseAtFor(mode),
     board: Array.from({ length: START_SPAN }, () => null),
     rack: [],
     bag: createBag(rng),
@@ -254,8 +260,8 @@ export function validateBoard(state, words) {
       return `"${run.text}" is not in the word list.`;
     }
   }
-  if (emptyCount(state.board) >= COLLAPSE_AT) {
-    return `The bridge collapses at ${COLLAPSE_AT} empty slots.`;
+  if (emptyCount(state.board) >= state.collapseAt) {
+    return `The span collapses at ${state.collapseAt} empty slots.`;
   }
   return "";
 }
@@ -263,7 +269,7 @@ export function validateBoard(state, words) {
 export function placeFromRack(state, rackIndex, slotIndex) {
   if (state.status !== "playing") return fail(state, "The game is over.");
   if (rackIndex < 0 || rackIndex >= state.rack.length) return fail(state, "No letter selected.");
-  if (slotIndex < 0 || slotIndex >= state.board.length) return fail(state, "That slot is off the bridge.");
+  if (slotIndex < 0 || slotIndex >= state.board.length) return fail(state, "That slot is off the span.");
   if (state.board[slotIndex]) return fail(state, "That slot is filled.");
   const next = cloneState(state);
   const letter = next.rack.splice(rackIndex, 1)[0];
@@ -280,7 +286,7 @@ export function moveLoose(state, fromSlot, toSlot) {
   const tile = state.board[fromSlot];
   if (!tile) return fail(state, "That slot is empty.");
   if (tile.locked) return fail(state, "Locked letters slide with their word.");
-  if (toSlot < 0 || toSlot >= state.board.length) return fail(state, "That slot is off the bridge.");
+  if (toSlot < 0 || toSlot >= state.board.length) return fail(state, "That slot is off the span.");
   if (state.board[toSlot]) return fail(state, "That slot is filled.");
   const next = cloneState(state);
   next.board[toSlot] = next.board[fromSlot];
@@ -295,7 +301,7 @@ export function returnToRack(state, slotIndex) {
   if (peeling) return peeling;
   const tile = state.board[slotIndex];
   if (!tile) return fail(state, "That slot is empty.");
-  if (tile.locked) return fail(state, "Locked letters stay on the bridge.");
+  if (tile.locked) return fail(state, "Locked letters stay on the span.");
   const next = cloneState(state);
   next.rack.push(tile.letter);
   next.board[slotIndex] = null;
@@ -339,7 +345,7 @@ export function slideWordTo(state, slotIndex, targetIndex) {
     }
   }
   if (!group) return fail(state, "Select a locked word to slide.");
-  if (targetIndex < 0 || targetIndex >= state.board.length) return fail(state, "That slot is off the bridge.");
+  if (targetIndex < 0 || targetIndex >= state.board.length) return fail(state, "That slot is off the span.");
   if (targetIndex >= group.start && targetIndex <= group.end) return succeed(cloneState(state));
   if (state.board[targetIndex]) return fail(state, "That slot is filled.");
 
@@ -531,7 +537,7 @@ export function endRound(state, words) {
   const error = validateBoard(state, words);
   if (error) {
     const next = cloneState(state);
-    if (emptyCount(state.board) >= COLLAPSE_AT) {
+    if (emptyCount(state.board) >= state.collapseAt) {
       next.status = "collapsed";
       next.message = error;
     }
@@ -545,10 +551,15 @@ export function endRound(state, words) {
   const before = next.board.length;
   next.board = growBoard(next.board, next.mode);
   const grew = next.board.length - before;
+  next.selected = null;
+  if (emptyCount(next.board) >= next.collapseAt) {
+    next.status = "collapsed";
+    next.message = `Round scored ${gained}. The span grew by ${grew} and collapsed at ${next.collapseAt} empty slots.`;
+    return fail(next, next.message);
+  }
   next.round += 1;
   drawIntoRack(next);
-  next.selected = null;
-  next.message = `Round scored ${gained}. The bridge grew by ${grew}.`;
+  next.message = `Round scored ${gained}. The span grew by ${grew}.`;
   return succeed(next, next.message);
 }
 

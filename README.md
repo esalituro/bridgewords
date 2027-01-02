@@ -1,6 +1,6 @@
-# BridgeWords
+# WordSpan
 
-A local word game. Fill a growing bridge with words, slide those words through gaps, and keep the empty slots under the collapse line.
+A local word game. Fill a growing span with words, slide those words through gaps, and keep the empty slots under the collapse line.
 
 ## Play from source
 

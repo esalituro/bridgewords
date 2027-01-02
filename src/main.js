@@ -2,7 +2,7 @@ import { bridgeFitScale } from "./bridgeFit.js";
 import { bridgeHtml } from "./bridgeView.js";
 import { parseWordList } from "./dictionary.js";
 import {
-  COLLAPSE_AT,
+  collapseAtFor,
   createGame,
   emptyCount,
   endRound,
@@ -17,12 +17,16 @@ import {
   unweldAt,
   weldAt,
 } from "./game.js";
+import { describeMotion, emptyMotion } from "./motion.js";
+import { recordRoundMove, undoRoundMove } from "./undo.js";
 
 const app = document.querySelector("#app");
 
 let words = new Set();
 let game = null;
 let mode = "easy";
+let undoStack = [];
+let motion = emptyMotion();
 let drag = null;
 let nativeDrag = false;
 let suppressClick = false;
@@ -34,12 +38,20 @@ function render() {
   }
 
   const empties = emptyCount(game.board);
-  const sagClass = `sag-${Math.min(empties, 4)}`;
+  const collapseAt = game.collapseAt ?? collapseAtFor(game.mode);
+  const sagLevel = Math.min(4, Math.ceil((empties / Math.max(1, collapseAt - 1)) * 4));
+  const sagClass = `sag-${sagLevel}`;
   const selected = game.selected;
+  const currentMotion = motion;
+  motion = emptyMotion();
+  const scoreShown = currentMotion.scoreTo > currentMotion.scoreFrom ? currentMotion.scoreFrom : game.score;
+  const collapseClass = game.status === "collapsed" ? "is-collapsed" : "";
+  const fallingClass = currentMotion.collapse ? "falling" : "";
+  const grewClass = currentMotion.grew ? "just-grew" : "";
 
   app.innerHTML = `
-    <h1>BridgeWords</h1>
-    <p class="lede">Fill the growing bridge, slide words through gaps, and stay under ${COLLAPSE_AT} empty slots. ${mode === "seams" ? "Each round adds one empty slot at each end and opens a gap where two words are touching." : "Each round adds one empty slot at each end."}</p>
+    <h1>WordSpan</h1>
+    <p class="lede">Fill the growing span, slide words through gaps, and stay under ${collapseAt} empty slots. ${mode === "seams" ? "Each round adds one empty slot at each end and opens a gap where two words are touching." : "Each round adds one empty slot at each end."}</p>
     <div class="toolbar">
       <label>Mode
         <select id="mode">
@@ -53,19 +65,19 @@ function render() {
     <section class="panel">
       <div class="stats">
         <span>Round ${game.round}</span>
-        <span>Score ${game.score}</span>
+        <span id="score">Score ${scoreShown}</span>
         <span>Bag ${game.bag.length}</span>
-        <span>Empty ${empties} / ${COLLAPSE_AT}</span>
+        <span>Empty ${empties} / ${collapseAt}</span>
       </div>
-      <div class="meter"><div style="width:${Math.min(100, (empties / COLLAPSE_AT) * 100)}%"></div></div>
-      <div class="bridge-wrap">
-        <div class="bridge-scale">
-          <div class="bridge ${sagClass}" id="bridge">
-            ${bridgeHtml(game.board, selected, LETTER_VALUES, game.minLen, words, game.pendingPeel?.id ?? null)}
+      <div class="meter"><div style="width:${Math.min(100, (empties / collapseAt) * 100)}%"></div></div>
+      <div class="bridge-wrap ${sagClass}">
+        <div class="bridge-scale ${collapseClass} ${fallingClass}">
+          <div class="bridge ${sagClass} ${collapseClass} ${fallingClass} ${grewClass}" id="bridge">
+            ${bridgeHtml(game.board, selected, LETTER_VALUES, game.minLen, words, game.pendingPeel?.id ?? null, currentMotion)}
           </div>
         </div>
       </div>
-      <p class="hint">Drag tiles into the channel, drag words through gaps, use a join to weld or split.</p>
+      <p class="hint">Drag tiles into the channel, drag words through gaps, use a join to weld or split. Undo rewinds this round.</p>
     </section>
     <section class="panel">
       <div class="rack" id="rack">
@@ -74,8 +86,9 @@ function render() {
           return `<button class="tile ${selectedRack ? "selected" : ""}" data-rack="${index}" draggable="true">${letter}<small>${LETTER_VALUES[letter] || 0}</small></button>`;
         }).join("")}
       </div>
-      <p class="pool-legend"><span class="swatch rack-swatch"></span> Still on the rack <span class="swatch fresh-swatch"></span> Added to the bridge this round</p>
+      <p class="pool-legend"><span class="swatch rack-swatch"></span> Still on the rack <span class="swatch fresh-swatch"></span> Added to the span this round</p>
       <div class="actions" style="margin-top:14px">
+        <button class="action" id="undo" ${undoStack.length === 0 ? "disabled" : ""}>Undo</button>
         <button class="action primary" id="end-round">End round</button>
       </div>
       <p class="message ${game.status === "collapsed" ? "game-over" : ""}">${game.message}</p>
@@ -84,6 +97,27 @@ function render() {
 
   fitBridge();
   clearGhosts();
+  if (currentMotion.scoreTo > currentMotion.scoreFrom) {
+    tickScore(currentMotion.scoreFrom, currentMotion.scoreTo);
+  }
+}
+
+function tickScore(from, to) {
+  const score = document.querySelector("#score");
+  if (!score) return;
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    score.textContent = `Score ${to}`;
+    return;
+  }
+  const started = performance.now();
+  const duration = 480;
+  const step = (now) => {
+    const t = Math.min(1, (now - started) / duration);
+    const eased = 1 - (1 - t) ** 3;
+    score.textContent = `Score ${Math.round(from + (to - from) * eased)}`;
+    if (t < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
 }
 
 function fitBridge() {
@@ -105,9 +139,25 @@ function fitBridge() {
 }
 
 function apply(result) {
+  undoStack = recordRoundMove(undoStack, game, result);
+  motion = describeMotion(game, result.state);
   game = result.state;
   if (!result.ok) game.message = result.error;
   render();
+}
+
+function undo() {
+  const restored = undoRoundMove(undoStack);
+  if (!restored.state) return;
+  undoStack = restored.stack;
+  game = restored.state;
+  render();
+}
+
+function resetGame() {
+  undoStack = [];
+  motion = emptyMotion();
+  game = createGame({ mode });
 }
 
 function clearDropReady() {
@@ -339,8 +389,12 @@ function onClick(event) {
   if (!game) return;
 
   if (event.target.closest("#new-game")) {
-    game = createGame({ mode });
+    resetGame();
     render();
+    return;
+  }
+  if (event.target.closest("#undo")) {
+    undo();
     return;
   }
   if (event.target.closest("#end-round")) {
@@ -400,15 +454,22 @@ function onClick(event) {
 function onChange(event) {
   if (event.target.id !== "mode") return;
   mode = event.target.value;
-  game = createGame({ mode });
+  resetGame();
   render();
+}
+
+function onKeyDown(event) {
+  if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "z" || event.shiftKey) return;
+  event.preventDefault();
+  undo();
 }
 
 async function boot() {
   const response = await fetch("/words.txt");
   words = parseWordList(await response.text());
-  game = createGame({ mode });
+  resetGame();
   window.addEventListener("resize", fitBridge);
+  window.addEventListener("keydown", onKeyDown);
   app.addEventListener("click", onClick);
   app.addEventListener("change", onChange);
   app.addEventListener("pointerdown", onPointerDown);

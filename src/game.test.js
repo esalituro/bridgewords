@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import { parseWordList } from "./dictionary.js";
 import {
   COLLAPSE_AT,
+  SEAMS_COLLAPSE_AT,
+  collapseAtFor,
   createGame,
   emptyCount,
   endRound,
@@ -52,8 +54,8 @@ function placeWord(state, start, text) {
   return next;
 }
 
-describe("BridgeWords engine", () => {
-  it("starts with a 3-slot bridge and a rack of 7", () => {
+describe("WordSpan engine", () => {
+  it("starts with a 3-slot span and a rack of 7", () => {
     const easy = createGame({ mode: "easy", rng: seededRng() });
     const hard = createGame({ mode: "hard", rng: seededRng() });
     const seams = createGame({ mode: "seams", rng: seededRng() });
@@ -64,9 +66,13 @@ describe("BridgeWords engine", () => {
     expect(easy.minLen).toBe(2);
     expect(hard.minLen).toBe(3);
     expect(seams.minLen).toBe(3);
+    expect(easy.collapseAt).toBe(COLLAPSE_AT);
+    expect(hard.collapseAt).toBe(COLLAPSE_AT);
+    expect(seams.collapseAt).toBe(SEAMS_COLLAPSE_AT);
+    expect(collapseAtFor("seams")).toBe(7);
   });
 
-  it("scores a legal end-of-round bridge and grows from the edges", () => {
+  it("scores a legal end-of-round span and grows from the edges", () => {
     let game = fillRack(createGame({ mode: "easy", rng: seededRng(2) }), "CATSXXX");
     game = placeWord(game, 0, "AT");
     const expected = scoreBoard([{ letter: "A" }, { letter: "T" }]);
@@ -132,6 +138,41 @@ describe("BridgeWords engine", () => {
     expect(result.state.message).toMatch(/grew by 2/);
   });
 
+  it("collapses when growth pushes the empty count to the line", () => {
+    const easy = createGame({ mode: "easy", rng: seededRng(17) });
+    easy.board = [
+      { letter: "A", locked: true, id: 1, group: 1 },
+      { letter: "T", locked: true, id: 2, group: 1 },
+      null,
+      null,
+      null,
+    ];
+    expect(emptyCount(easy.board)).toBe(3);
+    const easyCollapsed = endRound(easy, words);
+    expect(easyCollapsed.ok).toBe(false);
+    expect(easyCollapsed.state.status).toBe("collapsed");
+    expect(emptyCount(easyCollapsed.state.board)).toBe(5);
+    expect(easyCollapsed.state.score).toBeGreaterThan(0);
+
+    const seams = createGame({ mode: "seams", rng: seededRng(18) });
+    seams.board = [
+      { letter: "C", locked: true, id: 1, group: 1 },
+      { letter: "A", locked: true, id: 2, group: 1 },
+      { letter: "T", locked: true, id: 3, group: 1 },
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+    ];
+    expect(emptyCount(seams.board)).toBe(6);
+    const seamsCollapsed = endRound(seams, words);
+    expect(seamsCollapsed.ok).toBe(false);
+    expect(seamsCollapsed.state.status).toBe("collapsed");
+    expect(emptyCount(seamsCollapsed.state.board)).toBe(8);
+  });
+
   it("rejects a 2-letter word in seams mode", () => {
     const game = createGame({ mode: "seams", rng: seededRng(16) });
     game.board = [
@@ -142,21 +183,34 @@ describe("BridgeWords engine", () => {
     expect(validateBoard(game, words)).toMatch(/shorter than 3/);
   });
 
-  it("collapses seams mode when too many small words open more gaps than a rack can fill", () => {
+  it("lets seams continue under the collapse line and falls when growth reaches 7", () => {
     const game = createGame({ mode: "seams", rng: seededRng(14) });
-    const letters = "CATDOGBEDSUN";
-    game.board = [...letters].map((letter, index) => ({
+    game.board = [
+      { letter: "C", locked: true, id: 1, group: 1 },
+      { letter: "A", locked: true, id: 2, group: 1 },
+      { letter: "T", locked: true, id: 3, group: 1 },
+      null,
+      null,
+      null,
+      null,
+    ];
+    expect(emptyCount(game.board)).toBe(4);
+    const survived = endRound(game, words);
+    expect(survived.ok).toBe(true);
+    expect(emptyCount(survived.state.board)).toBe(6);
+
+    const packed = createGame({ mode: "seams", rng: seededRng(14) });
+    const letters = "CATDOGBEDSUNFORTHE";
+    packed.board = [...letters].map((letter, index) => ({
       letter,
       locked: true,
       id: index + 1,
       group: Math.floor(index / 3) + 1,
     }));
-    const grown = endRound(game, words);
-    expect(grown.ok).toBe(true);
-    expect(emptyCount(grown.state.board)).toBeGreaterThanOrEqual(COLLAPSE_AT);
-    const collapsed = endRound(grown.state, words);
+    const collapsed = endRound(packed, words);
     expect(collapsed.ok).toBe(false);
     expect(collapsed.state.status).toBe("collapsed");
+    expect(emptyCount(collapsed.state.board)).toBeGreaterThanOrEqual(SEAMS_COLLAPSE_AT);
   });
 
   it("rejects a short or unknown run", () => {
@@ -320,7 +374,7 @@ describe("BridgeWords engine", () => {
     expect(wordRuns(pair.state.board).map((run) => run.text)).toEqual(["ALIGN"]);
   });
 
-  it("welds two new letters onto the same word without swallowing the packed bridge", () => {
+  it("welds two new letters onto the same word without swallowing the packed span", () => {
     const game = createGame({ mode: "easy", rng: seededRng(36) });
     game.board = [
       { letter: "C", locked: true, id: 1, group: 1 },
